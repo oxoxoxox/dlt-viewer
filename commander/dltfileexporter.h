@@ -7,6 +7,7 @@
 #include <optional>
 
 class QDltFile;
+class QDltPluginManager;
 
 class DltFileExporter
 {
@@ -15,6 +16,7 @@ public:
 
     void setFilterList(const QStringList& filters, bool splitByFilter);
     void setMaxOutputSize(std::size_t sz);
+    void setPluginManager(QDltPluginManager* pluginManager);
 
     void exportMessages(const QString& output);
 
@@ -23,6 +25,7 @@ private:
     QStringList m_filters;
     bool m_splitByFilter{false};
     std::optional<std::size_t> m_maxOutputSize;
+    QDltPluginManager* m_pluginManager{nullptr};
 };
 
 #endif // DLTFILEEXPORTER_H

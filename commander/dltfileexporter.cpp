@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <qdltfilterlist.h>
 #include <qdltfile.h>
+#include <qdltplugin.h>
+#include <qdltpluginmanager.h>
 
 #include <QFile>
 #include <QDebug>
@@ -13,6 +15,10 @@
 #include <stdexcept>
 
 namespace {
+
+/* dlt-commander is a headless tool: plugin decoding is not triggered by a
+ * GUI user interaction. */
+constexpr int kDecodeNotTriggeredByUser = 0;
 
 std::optional<std::pair<QDltMsg, QByteArray>> getMessage(const QDltFile& file, int index) {
     QByteArray buf = file.getMsg(index);
@@ -104,18 +110,54 @@ private:
 };
 
 template <typename Writer>
-void processMessages(const QDltFile& m_input, QDltFilterList& filterList, Writer& writer) {
+void processMessages(const QDltFile& m_input, QDltFilterList& filterList, Writer& writer,
+                     QDltPluginManager* pluginManager) {
+    const bool decodeForFilter = pluginManager && !filterList.isEmpty();
+
+    /* Viewer plugins that also provide a decoder (for example the segmentation
+     * plugin) keep per-file state in initFileStart()/initMsg(). Mirror the GUI
+     * lifecycle so such decoders see the same state during the filter check. */
+    QList<QDltPlugin*> viewerPlugins;
+    if (decodeForFilter)
+    {
+        viewerPlugins = pluginManager->getViewerPlugins();
+        for (QDltPlugin *plugin : viewerPlugins)
+            plugin->initFileStart(const_cast<QDltFile*>(&m_input));
+    }
+
     for (int i = 0; i < m_input.size(); ++i) {
         auto res = getMessage(m_input, i);
         if (!res) {
             continue;
         }
         auto [msg, buf] = *res;
-        if (filterList.isEmpty() || filterList.checkFilter(msg)) {
-            bool isApplied = m_input.applyRegExStringMsg(msg);
-            if(isApplied) msg.getMsg(buf,true);
-            writer.write(buf, msg.getTime());
+
+        if (!filterList.isEmpty()) {
+            /* Filters are defined on the decoded message text, as in the GUI
+             * and the text exports. Decode a copy for the filter check so
+             * that a raw DLT export selects the same messages, while the
+             * exported bytes stay untouched. */
+            QDltMsg filterMsg = msg;
+            if (decodeForFilter)
+            {
+                for (QDltPlugin *plugin : viewerPlugins)
+                    plugin->initMsg(i, filterMsg);
+                pluginManager->decodeMsg(filterMsg, kDecodeNotTriggeredByUser);
+            }
+
+            if (!filterList.checkFilter(filterMsg))
+                continue;
         }
+
+        bool isApplied = m_input.applyRegExStringMsg(msg);
+        if(isApplied) msg.getMsg(buf,true);
+        writer.write(buf, msg.getTime());
+    }
+
+    if (decodeForFilter)
+    {
+        for (QDltPlugin *plugin : viewerPlugins)
+            plugin->initFileFinish();
     }
 }
 }
@@ -131,6 +173,11 @@ void DltFileExporter::setFilterList(const QStringList& filterList, bool splitByF
 void DltFileExporter::setMaxOutputSize(std::size_t sz)
 {
     m_maxOutputSize = sz;
+}
+
+void DltFileExporter::setPluginManager(QDltPluginManager* pluginManager)
+{
+    m_pluginManager = pluginManager;
 }
 
 void DltFileExporter::exportMessages(const QString& outputName)
@@ -152,10 +199,10 @@ void DltFileExporter::exportMessages(const QString& outputName)
             const QFileInfo filterInfo(filterFilepath);
             if (m_maxOutputSize) {
                 SplitWriter writer(outputDir + "/" + filterInfo.baseName(), *m_maxOutputSize);
-                processMessages(m_input, filterList, writer);
+                processMessages(m_input, filterList, writer, m_pluginManager);
             } else {
                 SimpleWriter writer(outputDir + "/" + filterInfo.baseName() + ".dlt");
-                processMessages(m_input, filterList, writer);
+                processMessages(m_input, filterList, writer, m_pluginManager);
             }
         }
     } else {
@@ -169,10 +216,10 @@ void DltFileExporter::exportMessages(const QString& outputName)
         const QFileInfo info(outputName);
         if (m_maxOutputSize) {
             SplitWriter writer(info.absolutePath() + "/" + info.baseName(), *m_maxOutputSize);
-            processMessages(m_input, filterList, writer);
+            processMessages(m_input, filterList, writer, m_pluginManager);
         } else {
             SimpleWriter writer(outputName);
-            processMessages(m_input, filterList, writer);
+            processMessages(m_input, filterList, writer, m_pluginManager);
         }
     }
 }

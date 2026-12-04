@@ -192,6 +192,7 @@ int main(int argc, char *argv[])
             qDebug() << "### Convert to DLT";
             DltFileExporter exporter(dltFile);
             exporter.setFilterList(opt.getFilterFiles(), opt.isMultifilter());
+            exporter.setPluginManager(&pluginManager);
 
             if (const auto& split = opt.getSplit(); split)
                 exporter.setMaxOutputSize(split->toBytesCount());
