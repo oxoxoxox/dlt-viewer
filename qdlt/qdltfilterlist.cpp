@@ -179,14 +179,25 @@ bool QDltFilterList::applyRegExStringMsg(QDltMsg &msg) const
                 if(arg.getTypeInfo()==QDltArgument::DltTypeInfoStrg || arg.getTypeInfo()==QDltArgument::DltTypeInfoUtf8)
                 {
                     QString text = arg.getValue().toString();
-                    text.replace(QRegularExpression(filter->regex_search), filter->regex_replace);
-                    arg.setValue(text);
+                    QString replaced = text;
+                    replaced.replace(QRegularExpression(filter->regex_search), filter->regex_replace);
+
+                    /* Only report a replacement when the argument text really
+                     * changed. The callers re-serialise the message when this
+                     * function returns true, and QDltMsg::getMsg() rebuilds the
+                     * payload from the arguments only. Reporting a match without
+                     * a replacement therefore drops the payload of a message
+                     * without arguments, for example a non verbose message. */
+                    if(replaced == text)
+                        continue;
+
+                    arg.setValue(replaced);
                     msg.removeArgument(num);
                     msg.addArgument(arg,num);
+
+                    result = true;
                 }
             }
-
-            result = true;
         }
     }
     return result;
