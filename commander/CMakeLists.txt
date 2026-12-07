@@ -16,7 +16,9 @@ add_executable(dlt-commander
     main.cpp
     optmanager.cpp
     dltfileexporter.h
-    dltfileexporter.cpp)
+    dltfileexporter.cpp
+    pluginlifecycle.h
+    pluginlifecycle.cpp)
 
 target_link_libraries(dlt-commander
     qdlt
