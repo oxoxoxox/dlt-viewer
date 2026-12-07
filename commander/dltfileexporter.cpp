@@ -1,5 +1,6 @@
 #include "dltfileexporter.h"
 #include "qdltmsg.h"
+#include "pluginlifecycle.h"
 
 #include <ctime>
 #include <cstddef>
@@ -16,22 +17,39 @@
 
 namespace {
 
-/* dlt-commander is a headless tool: plugin decoding is not triggered by a
- * GUI user interaction. */
-constexpr int kDecodeNotTriggeredByUser = 0;
+struct RawMessage {
+    QDltMsg msg;
+    QByteArray buf;
+    bool parsed{false};
+};
 
-std::optional<std::pair<QDltMsg, QByteArray>> getMessage(const QDltFile& file, int index) {
-    QByteArray buf = file.getMsg(index);
-    if(buf.isEmpty())
+std::optional<RawMessage> getMessage(QDltFile& file, int index) {
+    RawMessage result;
+
+    /* Parse the message with the same code path as the text exports
+     * (QDltFile::getMsgNoCache(), including its DLTv2 fallback), so that both
+     * exports select the same messages. */
+    if(file.getMsgNoCache(index, result.msg, result.buf))
+    {
+        result.parsed = true;
+        return result;
+    }
+
+    /* The message could not be parsed. Keep the raw bytes, so that an export
+     * without filters still writes the message unchanged. */
+    result.buf = file.getMsg(index);
+    if(result.buf.isEmpty())
     {
         qDebug() << "Message buffer empty in for msg with index" << index;
         return std::nullopt;
     }
-    QDltMsg msg;
-    msg.setMsg(buf);
-    msg.setIndex(index);
 
-    return std::make_pair(std::move(msg), buf);
+    /* Best effort parse: the header fields are still needed for the timestamp
+     * of the split output files. */
+    result.msg.setMsg(result.buf);
+    result.msg.setIndex(index);
+
+    return result;
 }
 
 class SimpleWriter {
@@ -110,59 +128,53 @@ private:
 };
 
 template <typename Writer>
-void processMessages(const QDltFile& m_input, QDltFilterList& filterList, Writer& writer,
+void processMessages(QDltFile& m_input, QDltFilterList& filterList, Writer& writer,
                      QDltPluginManager* pluginManager) {
-    const bool decodeForFilter = pluginManager && !filterList.isEmpty();
-
-    /* Viewer plugins that also provide a decoder (for example the segmentation
-     * plugin) keep per-file state in initFileStart()/initMsg(). Mirror the GUI
-     * lifecycle so such decoders see the same state during the filter check. */
-    QList<QDltPlugin*> viewerPlugins;
-    if (decodeForFilter)
-    {
-        viewerPlugins = pluginManager->getViewerPlugins();
-        for (QDltPlugin *plugin : viewerPlugins)
-            plugin->initFileStart(const_cast<QDltFile*>(&m_input));
-    }
+    /* The viewer plugin lifecycle (initFileStart/initMsg/initMsgDecoded/
+     * initFileFinish) is run once for the whole file before the exports, see
+     * runPluginLifecycle(). Only the decoder snapshot is needed here. */
+    const QList<QDltPlugin*> decoderPlugins =
+        pluginManager ? pluginManager->getDecoderPlugins() : QList<QDltPlugin*>();
+    const bool decodeForFilter = !filterList.isEmpty() && !decoderPlugins.isEmpty();
 
     for (int i = 0; i < m_input.size(); ++i) {
         auto res = getMessage(m_input, i);
         if (!res) {
             continue;
         }
-        auto [msg, buf] = *res;
+        auto [msg, buf, parsed] = *res;
 
         if (!filterList.isEmpty()) {
+            /* A message that cannot be parsed cannot be matched against the
+             * filters. The text exports skip such messages as well. */
+            if (!parsed)
+                continue;
+
             /* Filters are defined on the decoded message text, as in the GUI
              * and the text exports. Decode a copy for the filter check so
              * that a raw DLT export selects the same messages, while the
              * exported bytes stay untouched. */
             QDltMsg filterMsg = msg;
             if (decodeForFilter)
-            {
-                for (QDltPlugin *plugin : viewerPlugins)
-                    plugin->initMsg(i, filterMsg);
-                pluginManager->decodeMsg(filterMsg, kDecodeNotTriggeredByUser);
-            }
+                pluginManager->decodeMsgUsingPlugins(decoderPlugins, filterMsg,
+                                                     kDecodeNotTriggeredByUser);
 
             if (!filterList.checkFilter(filterMsg))
                 continue;
         }
 
-        bool isApplied = m_input.applyRegExStringMsg(msg);
+        /* Apply the replacement rules of the filter list of this export only.
+         * QDltFile holds the union of all loaded filter files, so with
+         * -multifilter every output file was rewritten with the rules of the
+         * other filter files as well. */
+        bool isApplied = filterList.applyRegExStringMsg(msg);
         if(isApplied) msg.getMsg(buf,true);
         writer.write(buf, msg.getTime());
     }
-
-    if (decodeForFilter)
-    {
-        for (QDltPlugin *plugin : viewerPlugins)
-            plugin->initFileFinish();
-    }
 }
 }
 
-DltFileExporter::DltFileExporter(const QDltFile& input) : m_input(input) {}
+DltFileExporter::DltFileExporter(QDltFile& input) : m_input(input) {}
 
 void DltFileExporter::setFilterList(const QStringList& filterList, bool splitByFilter)
 {
@@ -192,7 +204,8 @@ void DltFileExporter::exportMessages(const QString& outputName)
         for (const auto& filterFilepath : m_filters) {
             QDltFilterList filterList;
             if(!filterList.LoadFilter(filterFilepath, true)) {
-                qDebug() << "Export: Open filter file " << filterFilepath << " failed!";
+                qDebug() << "Export: Open filter file " << filterFilepath << " failed!"
+                         << filterList.getLastLoadError();
                 continue;
             }
 
@@ -209,7 +222,8 @@ void DltFileExporter::exportMessages(const QString& outputName)
         QDltFilterList filterList;
         for (const auto& filterFilepath : m_filters) {
             if(!filterList.LoadFilter(filterFilepath, false)) {
-                qDebug() << "Export: Open filter file " << filterFilepath << " failed!";
+                qDebug() << "Export: Open filter file " << filterFilepath << " failed!"
+                         << filterList.getLastLoadError();
             }
         }
 
