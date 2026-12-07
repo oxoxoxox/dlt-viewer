@@ -103,10 +103,14 @@ namespace ToolbarPosition {
     };
 }
 
+/* qdltimporter.h is a C++ header (Q_OBJECT, <optional>, Qt containers). Since Qt 6.12
+ * Q_OBJECT expands to C++ templates, which cannot have C linkage, so it must stay
+ * outside the extern "C" block below. It already includes dlt_common.h itself. */
+#include "qdltimporter.h"
+
 extern "C"
 {
 #include "dlt_common.h"
-#include "qdltimporter.h"
 }
 
 namespace Ui {
