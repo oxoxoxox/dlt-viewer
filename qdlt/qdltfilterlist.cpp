@@ -396,18 +396,34 @@ bool QDltFilterList::LoadFilter(QString _filename, bool replace){
      * the GUI compiles the filters again after they have been added to the
      * project (MainWindow::filterUpdate). The filters that are already in
      * the list were compiled when they were loaded or edited, so they are
-     * not compiled again when filters are appended. */
+     * not compiled again when filters are appended.
+     *
+     * An enabled regular expression that does not compile never matches, so
+     * a positive filter would drop every message and a negative filter would
+     * pass every message. Fail the load instead of applying such a filter.
+     * Only a field that match() really uses, i.e. one with both the field
+     * switch and the regexp switch set, can fail: a pattern of a field whose
+     * switch is off never reaches match() and is ignored. */
     for (int numfilter = 0; numfilter < loadedFilters.size(); ++numfilter)
     {
         QDltFilter *loadedFilter = loadedFilters[numfilter];
 
-        if(loadedFilter->enableRegexp_Appid || loadedFilter->enableRegexp_Context
-           || loadedFilter->enableRegexp_Header || loadedFilter->enableRegexp_Payload)
+        if((loadedFilter->enableApid && loadedFilter->enableRegexp_Appid)
+           || (loadedFilter->enableCtid && loadedFilter->enableRegexp_Context)
+           || (loadedFilter->enableHeader && loadedFilter->enableRegexp_Header)
+           || (loadedFilter->enablePayload && loadedFilter->enableRegexp_Payload))
         {
             if(!loadedFilter->compileRegexps())
             {
-                qDebug() << "Error compiling a regexp of filter" << loadedFilter->name
-                         << "loaded from" << _filename;
+                lastLoadError = QString("Invalid regular expression in filter \"%1\": %2")
+                                    .arg(loadedFilter->name, loadedFilter->regexpError());
+
+                for (int numLoadedFilter = 0; numLoadedFilter < loadedFilters.size(); ++numLoadedFilter)
+                {
+                    delete loadedFilters[numLoadedFilter];
+                }
+
+                return false;
             }
         }
     }
