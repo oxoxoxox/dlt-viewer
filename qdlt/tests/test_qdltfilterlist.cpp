@@ -68,7 +68,8 @@ QString filterFileContent(const QString &regexpTags, const QString &payloadText,
                           bool enablePayload = true, const QString &type = QString("0"),
                           bool enableRegexSearchReplace = false,
                           const QString &regexSearch = QString(),
-                          const QString &regexReplace = QString())
+                          const QString &regexReplace = QString(),
+                          bool enableFilter = true)
 {
     return QString(R"(<?xml version="1.0" encoding="UTF-8"?>
 <dltfilter>
@@ -83,7 +84,7 @@ QString filterFileContent(const QString &regexpTags, const QString &payloadText,
         <regex_search>%6</regex_search>
         <regex_replace>%7</regex_replace>
         %3
-        <enablefilter>1</enablefilter>
+        <enablefilter>%8</enablefilter>
         <enableecuid>0</enableecuid>
         <enableapplicationid>0</enableapplicationid>
         <enablecontextid>0</enablecontextid>
@@ -104,7 +105,8 @@ QString filterFileContent(const QString &regexpTags, const QString &payloadText,
 </dltfilter>
 )")
         .arg(type, payloadText, regexpTags, enablePayload ? QString("1") : QString("0"),
-             enableRegexSearchReplace ? QString("1") : QString("0"), regexSearch, regexReplace);
+             enableRegexSearchReplace ? QString("1") : QString("0"), regexSearch, regexReplace,
+             enableFilter ? QString("1") : QString("0"));
 }
 
 QString writeFilterFile(const QString &path, const QString &content)
@@ -312,6 +314,80 @@ TEST(QDltFilterList, InvalidRegexpOfUnusedFieldIsAccepted)
     QDltMsg bye = parsedMessage(verboseMessage("Goodbye World"));
     EXPECT_TRUE(list.checkFilter(hello));
     EXPECT_FALSE(list.checkFilter(bye));
+}
+
+/* A disabled filter selects nothing, but the loader has no way to know that
+ * the user wants the invalid pattern ignored, so the load still fails: a
+ * filter file with a broken pattern is not silently accepted. */
+TEST(QDltFilterList, DisabledFilterWithInvalidRegexpFailsTheLoad)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = writeFilterFile(
+        dir.filePath("disabledfilter.dlf"),
+        filterFileContent(payloadRegexpTags, "Hello(", true, QString("0"),
+                          false, QString(), QString(), false));
+
+    QDltFilterList list;
+    EXPECT_FALSE(list.LoadFilter(path, true));
+    EXPECT_FALSE(list.getLastLoadError().isEmpty());
+}
+
+/* A disabled filter is left out of the positive list, so a valid pattern of a
+ * switched off filter must not select messages. */
+TEST(QDltFilterList, DisabledFilterDoesNotSelectMessages)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = writeFilterFile(
+        dir.filePath("disabledvalid.dlf"),
+        filterFileContent(payloadRegexpTags, "Hello", true, QString("0"),
+                          false, QString(), QString(), false));
+
+    QDltFilterList list;
+    ASSERT_TRUE(list.LoadFilter(path, true));
+
+    QDltMsg hello = parsedMessage(verboseMessage("Hello World"));
+    QDltMsg bye = parsedMessage(verboseMessage("Goodbye World"));
+    EXPECT_TRUE(list.checkFilter(hello));
+    EXPECT_TRUE(list.checkFilter(bye));
+}
+
+/* The payload switch is off, so match() never reads the payload expression and
+ * a broken payload pattern must neither fail the load nor be reported. */
+TEST(QDltFilterList, InvalidPayloadRegexpOfDisabledPayloadFieldIsAccepted)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = writeFilterFile(
+        dir.filePath("disabledpayload.dlf"),
+        filterFileContent(payloadRegexpTags, "Hello(", false));
+
+    QDltFilterList list;
+    EXPECT_TRUE(list.LoadFilter(path, true));
+    EXPECT_TRUE(list.getLastLoadError().isEmpty());
+
+    /* The payload condition is off, so the enabled filter matches everything. */
+    QDltMsg hello = parsedMessage(verboseMessage("Hello World"));
+    QDltMsg bye = parsedMessage(verboseMessage("Goodbye World"));
+    EXPECT_TRUE(list.checkFilter(hello));
+    EXPECT_TRUE(list.checkFilter(bye));
+}
+
+/* A negative filter with a broken pattern would drop every message, which is
+ * the mirror image of the positive case and just as wrong. The load has to
+ * fail for both filter types. */
+TEST(QDltFilterList, InvalidRegexpOfNegativeFilterFailsTheLoad)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const QString path = writeFilterFile(
+        dir.filePath("negative.dlf"),
+        filterFileContent(payloadRegexpTags, "Hello(", true, QString("1")));
+
+    QDltFilterList list;
+    EXPECT_FALSE(list.LoadFilter(path, true));
+    EXPECT_FALSE(list.getLastLoadError().isEmpty());
 }
 
 /* The GUI validates the dialog input and reports invalid filters after a
